@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111">
+<title>Kask Interkom</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: -apple-system, system-ui, sans-serif; background:#111; color:#eee;
+         min-height:100vh; display:flex; flex-direction:column; padding: env(safe-area-inset-top) 18px 24px; }
+  h1 { font-size:20px; font-weight:600; margin:18px 0 4px; letter-spacing:.3px; }
+  .sub { color:#888; font-size:13px; margin-bottom:18px; }
+  label { font-size:13px; color:#aaa; display:block; margin:14px 0 6px; }
+  input, select { width:100%; font-size:20px; padding:14px; border-radius:12px; border:1px solid #333;
+         background:#1c1c1c; color:#fff; }
+  button { width:100%; font-size:22px; font-weight:600; padding:20px; border-radius:16px; border:0; margin-top:14px; color:#fff; }
+  .go { background:#2e7d32; }
+  .stop { background:#5a1f1f; }
+  .mute { background:#333; }
+  .mute.on { background:#c62828; }
+  .lock { background:#22304a; }
+  .share { background:#2a2a2a; font-size:16px; padding:14px; }
+  #status { font-size:26px; font-weight:700; text-align:center; margin:22px 0 6px; }
+  #status.ok { color:#66bb6a; } #status.wait { color:#ffb74d; } #status.err { color:#ef5350; }
+  .meters { display:flex; gap:12px; margin-top:12px; }
+  .meter { flex:1; }
+  .meter span { font-size:12px; color:#999; }
+  .bar { height:14px; background:#222; border-radius:7px; overflow:hidden; margin-top:4px; }
+  .bar i { display:block; height:100%; width:0; background:#66bb6a; transition:width .08s; }
+  #log { margin-top:18px; font: 11px/1.4 ui-monospace, monospace; color:#666; max-height:140px; overflow:auto; white-space:pre-wrap; }
+  .hidden { display:none !important; }
+  #lockscreen { position:fixed; inset:0; background:#000; z-index:9; display:flex; align-items:center; justify-content:center;
+         flex-direction:column; color:#333; font-size:15px; user-select:none; -webkit-user-select:none; }
+  #lockscreen b { color:#1b5e20; font-size:22px; margin-bottom:10px; }
+  .note { font-size:12px; color:#777; margin-top:16px; line-height:1.5; }
+</style>
+</head>
+<body>
+<h1>Kask Interkom</h1>
+<div class="sub">İki telefon, aynı oda adı, açık hat.</div>
+
+<div id="setup">
+  <label for="room">Oda adı (iki telefonda aynı)</label>
+  <input id="room" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="ör. ege-turu">
+  <button class="go" id="startBtn">Bağlan</button>
+  <div class="note">
+    Önce kaskı telefona Bluetooth ile bağla. Sonra burada "Bağlan"a bas ve mikrofon izni ver.<br>
+    Ekran açık kalmalı: iPhone sayfa arka plana geçince mikrofonu keser. Cepte dokunuş olmasın diye "Kilitle"yi kullan.
+  </div>
+</div>
+
+<div id="live" class="hidden">
+  <div id="status" class="wait">Hazırlanıyor…</div>
+  <div class="meters">
+    <div class="meter"><span>Benim mikrofonum</span><div class="bar"><i id="mLocal"></i></div></div>
+    <div class="meter"><span>Karşı taraf</span><div class="bar"><i id="mRemote"></i></div></div>
+  </div>
+  <label for="mic">Mikrofon</label>
+  <select id="mic"></select>
+  <button class="mute" id="muteBtn">Sessize al</button>
+  <button class="lock" id="lockBtn">Kilitle (cep modu)</button>
+  <button class="share" id="shareBtn">Bağlantıyı paylaş</button>
+  <button class="stop" id="stopBtn">Kapat</button>
+</div>
+
+<div id="log"></div>
+
+<div id="lockscreen" class="hidden">
+  <b id="lockStatus">●</b>
+  Açmak için 2 saniye basılı tut
+</div>
+
+<audio id="remote" autoplay playsinline></audio>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const PREFIX = 'kaskik-v1-';
+const ICE = { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'],
+    username: 'openrelayproject', credential: 'openrelayproject' },
+]};
+
+const $ = id => document.getElementById(id);
+const remoteAudio = $('remote');
+let room = '', role = null, peer = null, call = null, localStream = null;
+let muted = false, running = false, retryTimer = null, missCount = 0;
+let audioCtx = null, wakeLock = null;
+
+function log(m) {
+  const t = new Date().toLocaleTimeString('tr-TR');
+  const el = $('log'); el.textContent = `${t} ${m}\n` + el.textContent.slice(0, 3000);
+}
+function setStatus(text, cls) {
+  const s = $('status'); s.textContent = text; s.className = cls;
+  $('lockStatus').style.color = cls === 'ok' ? '#1b5e20' : cls === 'wait' ? '#8a5a00' : '#7f1d1d';
+}
+
+// Oda adı: URL ?oda= ya da son kullanılan
+const params = new URLSearchParams(location.search);
+$('room').value = params.get('oda') || localStorage.getItem('room') || '';
+
+$('startBtn').onclick = start;
+$('stopBtn').onclick = stop;
+$('muteBtn').onclick = () => {
+  muted = !muted;
+  localStream?.getAudioTracks().forEach(t => t.enabled = !muted);
+  $('muteBtn').textContent = muted ? 'Sesi aç' : 'Sessize al';
+  $('muteBtn').classList.toggle('on', muted);
+};
+$('shareBtn').onclick = async () => {
+  const url = `${location.origin}${location.pathname}?oda=${encodeURIComponent(room)}`;
+  try { if (navigator.share) await navigator.share({ title: 'Kask Interkom', url }); else { await navigator.clipboard.writeText(url); alert('Kopyalandı'); } } catch {}
+};
+$('mic').onchange = () => switchMic($('mic').value);
+
+// Cep kilidi: 2 sn basılı tut
+let holdTimer = null;
+$('lockBtn').onclick = () => $('lockscreen').classList.remove('hidden');
+const ls = $('lockscreen');
+const holdStart = e => { e.preventDefault(); holdTimer = setTimeout(() => ls.classList.add('hidden'), 2000); };
+const holdEnd = () => clearTimeout(holdTimer);
+ls.addEventListener('touchstart', holdStart, { passive: false });
+ls.addEventListener('touchend', holdEnd); ls.addEventListener('touchcancel', holdEnd);
+ls.addEventListener('mousedown', holdStart); ls.addEventListener('mouseup', holdEnd);
+
+function micConstraints(deviceId) {
+  return { audio: {
+    deviceId: deviceId ? { exact: deviceId } : undefined,
+    echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1,
+  }, video: false };
+}
+
+async function start() {
+  room = $('room').value.trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+  if (room.length < 3) { alert('En az 3 harf/rakam oda adı gir'); return; }
+  localStorage.setItem('room', room);
+  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch {}
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia(micConstraints());
+  } catch (e) { alert('Mikrofon izni alınamadı: ' + e.message); return; }
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  remoteAudio.play().catch(() => {});
+  running = true;
+  $('setup').classList.add('hidden'); $('live').classList.remove('hidden');
+  meter(localStream, $('mLocal'));
+  await fillMics();
+  keepAwake();
+  log('Mikrofon: ' + (localStream.getAudioTracks()[0]?.label || '?'));
+  connect('a');
+}
+
+async function fillMics() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput');
+  const cur = localStream.getAudioTracks()[0]?.getSettings().deviceId;
+  $('mic').innerHTML = devs.map(d => `<option value="${d.deviceId}" ${d.deviceId === cur ? 'selected' : ''}>${d.label || 'Mikrofon'}</option>`).join('');
+}
+
+async function switchMic(deviceId) {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(micConstraints(deviceId));
+    const track = s.getAudioTracks()[0]; track.enabled = !muted;
+    const sender = call?.peerConnection?.getSenders().find(x => x.track?.kind === 'audio');
+    if (sender) await sender.replaceTrack(track);
+    localStream.getTracks().forEach(t => t.stop());
+    localStream = s; meter(localStream, $('mLocal'));
+    log('Mikrofon değişti: ' + track.label);
+  } catch (e) { log('Mikrofon değişmedi: ' + e.message); }
+}
+
+function connect(wantRole) {
+  if (!running) return;
+  clearTimeout(retryTimer);
+  try { peer?.destroy(); } catch {}
+  role = wantRole; missCount = 0;
+  const id = PREFIX + room + '-' + role;
+  setStatus('Sunucuya bağlanıyor…', 'wait');
+  peer = new Peer(id, { config: ICE, debug: 1 });
+
+  peer.on('open', () => {
+    log('Rol: ' + role.toUpperCase());
+    if (role === 'a') setStatus('Karşı taraf bekleniyor…', 'wait');
+    else callA();
+  });
+  peer.on('call', c => {             // yalnız A'ya gelir
+    log('Gelen arama');
+    try { call?.close(); } catch {}
+    c.answer(localStream); attach(c);
+  });
+  peer.on('disconnected', () => { log('Sunucu bağlantısı koptu, yeniden'); if (running && !peer.destroyed) peer.reconnect(); });
+  peer.on('error', e => {
+    log('Hata: ' + e.type);
+    if (e.type === 'unavailable-id') {
+      // A dolu: B ol. B de dolu (eski oturum): biraz sonra baştan dene.
+      if (role === 'a') connect('b'); else retry(() => connect('a'), 4000);
+    } else if (e.type === 'peer-unavailable') {
+      // A yok: birkaç denemeden sonra A rolünü al
+      if (++missCount >= 3) retry(() => connect('a'), 500 + Math.random() * 1500);
+      else retry(callA, 2500);
+    } else {
+      retry(() => connect('a'), 3000 + Math.random() * 1000);
+    }
+  });
+}
+
+function retry(fn, ms) { clearTimeout(retryTimer); retryTimer = setTimeout(() => running && fn(), ms); }
+
+function callA() {
+  if (!running || peer?.destroyed) return;
+  setStatus('Karşı tarafa bağlanıyor…', 'wait');
+  const c = peer.call(PREFIX + room + '-a', localStream);
+  if (c) attach(c);
+}
+
+function attach(c) {
+  call = c;
+  c.on('stream', s => {
+    if (call !== c) return;
+    remoteAudio.srcObject = s; remoteAudio.play().catch(() => {});
+    meter(s, $('mRemote'));
+    missCount = 0;
+    setStatus('BAĞLI', 'ok'); log('Ses akışı geldi');
+  });
+  const ended = why => {
+    if (call !== c) return;
+    call = null; log('Hat kapandı: ' + why);
+    setStatus('Hat koptu, yeniden bağlanıyor…', 'err');
+    if (role === 'b') retry(callA, 1500); else setStatus('Karşı taraf bekleniyor…', 'wait');
+  };
+  c.on('close', () => ended('close'));
+  c.on('error', e => ended(e?.type || 'error'));
+  let dropTimer = null;
+  const pc = c.peerConnection;
+  if (pc) pc.addEventListener('iceconnectionstatechange', () => {
+    const st = pc.iceConnectionState; log('ICE: ' + st);
+    clearTimeout(dropTimer);
+    if (st === 'failed') { try { c.close(); } catch {} ended('ice-failed'); }
+    if (st === 'disconnected') dropTimer = setTimeout(() => { try { c.close(); } catch {} ended('ice-disconnected'); }, 6000);
+    if (st === 'connected' || st === 'completed') setStatus('BAĞLI', 'ok');
+  });
+}
+
+function meter(stream, el) {
+  if (!audioCtx) return;
+  try {
+    const src = audioCtx.createMediaStreamSource(stream);
+    const an = audioCtx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const buf = new Uint8Array(an.fftSize);
+    const tick = () => {
+      if (!running) return;
+      an.getByteTimeDomainData(buf);
+      let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+      el.style.width = Math.min(100, peak / 0.9) + '%';
+      requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) { log('Ölçer: ' + e.message); }
+}
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); log('Ekran açık tutuluyor'); } }
+  catch (e) { log('Wake lock yok: ' + e.message); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !running) return;
+  keepAwake();
+  audioCtx?.resume();
+  remoteAudio.play().catch(() => {});
+  if (localStream && localStream.getAudioTracks().every(t => t.readyState === 'ended')) {
+    log('Mikrofon kapanmış, yeniden açılıyor'); switchMic($('mic').value);
+  }
+  if (!call) connect('a');
+});
+
+function stop() {
+  running = false; clearTimeout(retryTimer);
+  try { call?.close(); } catch {} try { peer?.destroy(); } catch {}
+  localStream?.getTracks().forEach(t => t.stop());
+  try { wakeLock?.release(); } catch {}
+  call = peer = localStream = null;
+  $('live').classList.add('hidden'); $('setup').classList.remove('hidden');
+  log('Kapatıldı');
+}
+</script>
+</body>
+</html>
