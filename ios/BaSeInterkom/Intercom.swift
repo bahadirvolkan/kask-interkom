@@ -9,6 +9,7 @@ final class Intercom: NSObject, ObservableObject {
     @Published var phase: Phase = .idle
     @Published var status = "Hazır"
     @Published var muted = false { didSet { localTrack?.isEnabled = !muted } }
+    @Published var speaker = false { didSet { applySpeaker() } }
     @Published var route = ""
     @Published var localLevel: Double = 0
     @Published var remoteLevel: Double = 0
@@ -71,6 +72,16 @@ final class Intercom: NSObject, ObservableObject {
         catch { add("Ses oturumu: \(error.localizedDescription)") }
         s.unlockForConfiguration()
         s.isAudioEnabled = true
+        applySpeaker()
+    }
+
+    /// Hoparlör açık: alttaki hoparlör. Kapalı: sistem seçer (kask / kulaklık / üst hoparlör).
+    func applySpeaker() {
+        let s = RTCAudioSession.sharedInstance()
+        s.lockForConfiguration()
+        do { try s.overrideOutputAudioPort(speaker ? .speaker : .none) }
+        catch { add("Hoparlör: \(error.localizedDescription)") }
+        s.unlockForConfiguration()
         updateRoute()
     }
 
