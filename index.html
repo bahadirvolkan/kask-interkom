@@ -5,7 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#111">
-<title>Kask Interkom</title>
+<title>BaSe İnterkom</title>
+<meta name="apple-mobile-web-app-title" content="BaSe İnterkom">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="manifest" href="manifest.webmanifest">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -39,7 +43,7 @@
 </style>
 </head>
 <body>
-<h1>Kask Interkom</h1>
+<h1>BaSe İnterkom</h1>
 <div class="sub">İki telefon, aynı oda adı, açık hat.</div>
 
 <div id="setup">
@@ -114,7 +118,7 @@ $('muteBtn').onclick = () => {
 };
 $('shareBtn').onclick = async () => {
   const url = `${location.origin}${location.pathname}?oda=${encodeURIComponent(room)}`;
-  try { if (navigator.share) await navigator.share({ title: 'Kask Interkom', url }); else { await navigator.clipboard.writeText(url); alert('Kopyalandı'); } } catch {}
+  try { if (navigator.share) await navigator.share({ title: 'BaSe İnterkom', url }); else { await navigator.clipboard.writeText(url); alert('Kopyalandı'); } } catch {}
 };
 $('mic').onchange = () => switchMic($('mic').value);
 
