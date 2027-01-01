@@ -1,0 +1,379 @@
+import Foundation
+import AVFoundation
+import WebRTC
+
+/// İki telefon arasında açık ses hattı. Aynı oda adı = otomatik eşleşme (A bekler, B arar).
+final class Intercom: NSObject, ObservableObject {
+    enum Phase { case idle, waiting, connecting, connected, broken }
+
+    @Published var phase: Phase = .idle
+    @Published var status = "Hazır"
+    @Published var muted = false { didSet { localTrack?.isEnabled = !muted } }
+    @Published var route = ""
+    @Published var localLevel: Double = 0
+    @Published var remoteLevel: Double = 0
+    @Published var log: [String] = []
+    @Published var room = ""
+
+    static let prefix = "kaskik-v1-"
+
+    private let factory: RTCPeerConnectionFactory
+    private var signal: PeerSignal?
+    private var pc: RTCPeerConnection?
+    private var localTrack: RTCAudioTrack?
+    private var connectionId = ""
+    private var partnerId = ""
+    private var pendingCandidates: [RTCIceCandidate] = []
+    private var remoteSet = false
+    private var role = "a"
+    private var running = false
+    private var missCount = 0
+    private var retryWork: DispatchWorkItem?
+    private var answerTimeout: DispatchWorkItem?
+    private var dropWork: DispatchWorkItem?
+    private var statsTimer: Timer?
+
+    private let iceServers = [
+        RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]),
+        RTCIceServer(urlStrings: ["stun:stun.cloudflare.com:3478"]),
+        RTCIceServer(urlStrings: ["turn:openrelay.metered.ca:80", "turn:openrelay.metered.ca:443",
+                                  "turns:openrelay.metered.ca:443?transport=tcp"],
+                     username: "openrelayproject", credential: "openrelayproject"),
+    ]
+
+    override init() {
+        RTCInitializeSSL()
+        factory = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
+                                           decoderFactory: RTCDefaultVideoDecoderFactory())
+        super.init()
+        configureAudioSession()
+        NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
+                                               name: AVAudioSession.routeChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
+                                               name: AVAudioSession.interruptionNotification, object: nil)
+        updateRoute()
+    }
+
+    // MARK: Ses oturumu: arka plan + müzikle karışma + Bluetooth kulaklık
+
+    private func configureAudioSession() {
+        let cfg = RTCAudioSessionConfiguration.webRTC()
+        cfg.category = AVAudioSession.Category.playAndRecord.rawValue
+        cfg.mode = AVAudioSession.Mode.voiceChat.rawValue
+        cfg.categoryOptions = [.allowBluetooth, .mixWithOthers]
+        RTCAudioSessionConfiguration.setWebRTC(cfg)
+    }
+
+    private func activateAudio() {
+        let s = RTCAudioSession.sharedInstance()
+        s.lockForConfiguration()
+        do { try s.setConfiguration(RTCAudioSessionConfiguration.webRTC(), active: true) }
+        catch { add("Ses oturumu: \(error.localizedDescription)") }
+        s.unlockForConfiguration()
+        s.isAudioEnabled = true
+        updateRoute()
+    }
+
+    @objc private func routeChanged() { DispatchQueue.main.async { self.updateRoute() } }
+
+    @objc private func interrupted(_ n: Notification) {
+        guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        DispatchQueue.main.async {
+            if type == .began { self.add("Ses kesintisi başladı") }
+            else { self.add("Ses kesintisi bitti, ses yeniden açılıyor"); if self.running { self.activateAudio() } }
+        }
+    }
+
+    private func updateRoute() {
+        let r = AVAudioSession.sharedInstance().currentRoute
+        let inp = r.inputs.map { $0.portName }.joined(separator: ", ")
+        let out = r.outputs.map { $0.portName }.joined(separator: ", ")
+        route = "Mikrofon: \(inp.isEmpty ? "-" : inp)\nÇıkış: \(out.isEmpty ? "-" : out)"
+    }
+
+    // MARK: Başlat / durdur
+
+    static func clean(_ s: String) -> String {
+        String(s.lowercased().filter { ("a"..."z").contains(String($0)) || ("0"..."9").contains(String($0)) || $0 == "-" })
+    }
+
+    static func randomRoom() -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        return "base-" + String((0..<6).map { _ in chars.randomElement()! })
+    }
+
+    func start(room raw: String) {
+        let r = Intercom.clean(raw)
+        guard r.count >= 3 else { status = "En az 3 harf/rakam oda adı"; return }
+        room = r
+        UserDefaults.standard.set(r, forKey: "room")
+        AVAudioSession.sharedInstance().requestRecordPermission { ok in
+            DispatchQueue.main.async {
+                guard ok else { self.status = "Mikrofon izni yok. Ayarlar > BaSe İnterkom"; return }
+                self.running = true
+                self.activateAudio()
+                self.startStats()
+                self.connect(as: "a")
+            }
+        }
+    }
+
+    func stop() {
+        running = false
+        retryWork?.cancel(); answerTimeout?.cancel(); dropWork?.cancel()
+        statsTimer?.invalidate(); statsTimer = nil
+        closePC()
+        signal?.close(); signal = nil
+        let s = RTCAudioSession.sharedInstance()
+        s.lockForConfiguration(); try? s.setActive(false); s.unlockForConfiguration()
+        phase = .idle; status = "Kapatıldı"
+        localLevel = 0; remoteLevel = 0
+        add("Kapatıldı")
+    }
+
+    private func retry(after sec: Double, _ block: @escaping () -> Void) {
+        retryWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.running == true { block() } }
+        retryWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + sec, execute: w)
+    }
+
+    // MARK: Sinyal
+
+    private func connect(as wantRole: String) {
+        guard running else { return }
+        retryWork?.cancel()
+        signal?.close()
+        closePC()
+        role = wantRole
+        missCount = 0
+        phase = .connecting; status = "Sunucuya bağlanıyor…"
+        let sig = PeerSignal(id: Intercom.prefix + room + "-" + role)
+        signal = sig
+        sig.onOpen = { [weak self] in
+            guard let self, self.signal === sig else { return }
+            self.add("Rol: \(self.role.uppercased())")
+            if self.role == "a" { self.phase = .waiting; self.status = "Karşı taraf bekleniyor…" }
+            else { self.call() }
+        }
+        sig.onIdTaken = { [weak self] in
+            guard let self, self.signal === sig else { return }
+            self.add("ID dolu (\(self.role))")
+            if self.role == "a" { self.connect(as: "b") }
+            else { self.retry(after: 4) { self.connect(as: "a") } }
+        }
+        sig.onClose = { [weak self] why in
+            guard let self, self.signal === sig else { return }
+            self.add("Sunucu koptu: \(why)")
+            self.retry(after: 3 + Double.random(in: 0...1)) { self.connect(as: "a") }
+        }
+        sig.onMessage = { [weak self] msg in
+            guard let self, self.signal === sig else { return }
+            self.handle(msg)
+        }
+        sig.connect()
+    }
+
+    private func handle(_ msg: [String: Any]) {
+        let type = msg["type"] as? String ?? ""
+        let src = msg["src"] as? String ?? ""
+        let payload = msg["payload"] as? [String: Any] ?? [:]
+        switch type {
+        case "OFFER":
+            guard let sdp = (payload["sdp"] as? [String: Any])?["sdp"] as? String else { return }
+            add("Gelen arama")
+            closePC()
+            partnerId = src
+            connectionId = payload["connectionId"] as? String ?? "mc_\(UUID().uuidString.prefix(8))"
+            guard let pc = makePC() else { return }
+            pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] err in
+                guard let self else { return }
+                if let err { DispatchQueue.main.async { self.add("Offer hata: \(err.localizedDescription)") }; return }
+                DispatchQueue.main.async { self.remoteSet = true; self.flushCandidates() }
+                pc.answer(for: self.mediaConstraints()) { answer, err in
+                    guard let answer else { DispatchQueue.main.async { self.add("Answer hata: \(err?.localizedDescription ?? "?")") }; return }
+                    pc.setLocalDescription(answer) { _ in
+                        DispatchQueue.main.async {
+                            self.signal?.send(["type": "ANSWER", "dst": src, "payload": [
+                                "sdp": ["type": "answer", "sdp": answer.sdp],
+                                "type": "media", "connectionId": self.connectionId, "browser": "ios"]])
+                        }
+                    }
+                }
+            }
+        case "ANSWER":
+            guard src == partnerId, let sdp = (payload["sdp"] as? [String: Any])?["sdp"] as? String, let pc else { return }
+            answerTimeout?.cancel()
+            pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { [weak self] err in
+                DispatchQueue.main.async {
+                    if let err { self?.add("Answer set hata: \(err.localizedDescription)"); return }
+                    self?.remoteSet = true; self?.flushCandidates()
+                }
+            }
+        case "CANDIDATE":
+            guard src == partnerId, let c = payload["candidate"] as? [String: Any],
+                  let cand = c["candidate"] as? String else { return }
+            let ice = RTCIceCandidate(sdp: cand, sdpMLineIndex: Int32(c["sdpMLineIndex"] as? Int ?? 0),
+                                      sdpMid: c["sdpMid"] as? String)
+            if remoteSet, let pc { pc.add(ice) { _ in } } else { pendingCandidates.append(ice) }
+        case "EXPIRE":
+            // Aradığımız A çevrimdışı
+            guard role == "b" else { return }
+            answerTimeout?.cancel()
+            missCount += 1
+            add("Karşı taraf yok (\(missCount))")
+            if missCount >= 3 { retry(after: 0.5 + Double.random(in: 0...1.5)) { self.connect(as: "a") } }
+            else { retry(after: 2.5) { self.call() } }
+        case "LEAVE":
+            if src == partnerId { hangUp("karşı taraf ayrıldı") }
+        default: break
+        }
+    }
+
+    private func flushCandidates() {
+        guard let pc else { return }
+        pendingCandidates.forEach { pc.add($0) { _ in } }
+        pendingCandidates.removeAll()
+    }
+
+    private func mediaConstraints() -> RTCMediaConstraints {
+        RTCMediaConstraints(mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "false"],
+                            optionalConstraints: nil)
+    }
+
+    private func call() {
+        guard running, role == "b" else { return }
+        closePC()
+        phase = .connecting; status = "Karşı tarafa bağlanıyor…"
+        partnerId = Intercom.prefix + room + "-a"
+        connectionId = "mc_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
+        guard let pc = makePC() else { return }
+        pc.offer(for: mediaConstraints()) { [weak self] offer, err in
+            guard let self, let offer else { return }
+            pc.setLocalDescription(offer) { _ in
+                DispatchQueue.main.async {
+                    self.signal?.send(["type": "OFFER", "dst": self.partnerId, "payload": [
+                        "sdp": ["type": "offer", "sdp": offer.sdp],
+                        "type": "media", "connectionId": self.connectionId, "browser": "ios", "metadata": NSNull()]])
+                }
+            }
+        }
+        let t = DispatchWorkItem { [weak self] in
+            guard let self, self.running, self.phase != .connected, self.role == "b" else { return }
+            self.add("Cevap gelmedi, tekrar")
+            self.call()
+        }
+        answerTimeout = t
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: t)
+    }
+
+    // MARK: Peer connection
+
+    private func makePC() -> RTCPeerConnection? {
+        let config = RTCConfiguration()
+        config.iceServers = iceServers
+        config.sdpSemantics = .unifiedPlan
+        config.continualGatheringPolicy = .gatherContinually
+        let cons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": "true"])
+        guard let pc = factory.peerConnection(with: config, constraints: cons, delegate: self) else {
+            add("PeerConnection açılamadı"); return nil
+        }
+        let audioCons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: [
+            "googEchoCancellation": "true", "googNoiseSuppression": "true", "googAutoGainControl": "true",
+            "googHighpassFilter": "true"])
+        let track = factory.audioTrack(with: factory.audioSource(with: audioCons), trackId: "audio0")
+        track.isEnabled = !muted
+        pc.add(track, streamIds: ["stream0"])
+        localTrack = track
+        remoteSet = false
+        pendingCandidates.removeAll()
+        self.pc = pc
+        return pc
+    }
+
+    private func closePC() {
+        dropWork?.cancel()
+        pc?.close(); pc = nil
+        localTrack = nil
+        remoteSet = false
+    }
+
+    private func hangUp(_ why: String) {
+        guard running else { return }
+        add("Hat kapandı: \(why)")
+        closePC()
+        remoteLevel = 0
+        if role == "b" { phase = .broken; status = "Hat koptu, yeniden bağlanıyor…"; retry(after: 1.5) { self.call() } }
+        else { phase = .waiting; status = "Karşı taraf bekleniyor…" }
+    }
+
+    // MARK: Ses seviyesi (istatistik)
+
+    private func startStats() {
+        statsTimer?.invalidate()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self, let pc = self.pc else { return }
+            pc.statistics { report in
+                var loc = 0.0, rem = 0.0
+                for s in report.statistics.values {
+                    let lvl = (s.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
+                    if s.type == "media-source" { loc = max(loc, lvl) }
+                    if s.type == "inbound-rtp" { rem = max(rem, lvl) }
+                }
+                DispatchQueue.main.async { self.localLevel = loc; self.remoteLevel = rem }
+            }
+        }
+    }
+
+    func add(_ line: String) {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        log.insert("\(f.string(from: Date())) \(line)", at: 0)
+        if log.count > 60 { log.removeLast() }
+    }
+}
+
+extension Intercom: RTCPeerConnectionDelegate {
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        DispatchQueue.main.async {
+            guard peerConnection === self.pc else { return }
+            self.signal?.send(["type": "CANDIDATE", "dst": self.partnerId, "payload": [
+                "candidate": ["candidate": candidate.sdp, "sdpMLineIndex": candidate.sdpMLineIndex,
+                              "sdpMid": candidate.sdpMid ?? "0"],
+                "type": "media", "connectionId": self.connectionId]])
+        }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        DispatchQueue.main.async {
+            guard peerConnection === self.pc else { return }
+            let names: [RTCIceConnectionState: String] = [.new: "new", .checking: "checking", .connected: "connected",
+                .completed: "completed", .failed: "failed", .disconnected: "disconnected", .closed: "closed"]
+            self.add("ICE: \(names[newState] ?? "?")")
+            self.dropWork?.cancel()
+            switch newState {
+            case .connected, .completed:
+                self.answerTimeout?.cancel()
+                self.missCount = 0
+                self.phase = .connected; self.status = "BAĞLI"
+                self.updateRoute()
+            case .failed:
+                self.hangUp("ICE failed")
+            case .disconnected:
+                self.phase = .broken; self.status = "Sinyal zayıf…"
+                let w = DispatchWorkItem { [weak self] in self?.hangUp("ICE disconnected") }
+                self.dropWork = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+            default: break
+            }
+        }
+    }
+}
