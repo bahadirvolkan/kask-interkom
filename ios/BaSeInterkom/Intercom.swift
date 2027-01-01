@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import WebRTC
+import Network
 
 /// İki telefon arasında açık ses hattı. Aynı oda adı = otomatik eşleşme (A bekler, B arar).
 final class Intercom: NSObject, ObservableObject {
@@ -33,6 +34,10 @@ final class Intercom: NSObject, ObservableObject {
     private var answerTimeout: DispatchWorkItem?
     private var dropWork: DispatchWorkItem?
     private var statsTimer: Timer?
+    private var tokens: [String: String] = [:]      // id -> sabit token: yeniden bağlanınca ID-TAKEN olmaz
+    private var keepAlive: AVAudioPlayer?
+    private let pathMonitor = NWPathMonitor()
+    private var lastPath = ""
 
     private let iceServers = [
         RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]),
@@ -53,7 +58,42 @@ final class Intercom: NSObject, ObservableObject {
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
         updateRoute()
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let desc = path.status == .satisfied ? path.availableInterfaces.map { "\($0.type)" }.joined(separator: ",") : "yok"
+            DispatchQueue.main.async { self?.networkChanged(desc) }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "net"))
     }
+
+    private func networkChanged(_ desc: String) {
+        guard desc != lastPath else { return }
+        let first = lastPath.isEmpty
+        lastPath = desc
+        guard running, !first else { return }
+        add("Ağ değişti: \(desc)")
+        if desc != "yok" { reconnectSignal(after: 0.3) }
+    }
+
+    // MARK: Arka planda uyanık kalma: sessiz ses döngüsü (hat kurulu değilken de uygulama uyumasın)
+
+    private func startKeepAlive() {
+        guard keepAlive == nil else { keepAlive?.play(); return }
+        let rate = 8000, n = rate   // 1 sn sessizlik, 16-bit mono WAV
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append("RIFF".data(using: .ascii)!); u32(UInt32(36 + n * 2)); d.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        d.append("data".data(using: .ascii)!); u32(UInt32(n * 2)); d.append(Data(count: n * 2))
+        do {
+            let p = try AVAudioPlayer(data: d)
+            p.numberOfLoops = -1; p.volume = 0.01
+            p.prepareToPlay(); p.play()
+            keepAlive = p
+        } catch { add("Keepalive: \(error.localizedDescription)") }
+    }
+
+    private func stopKeepAlive() { keepAlive?.stop(); keepAlive = nil }
 
     // MARK: Ses oturumu: arka plan + müzikle karışma + Bluetooth kulaklık
 
@@ -92,7 +132,7 @@ final class Intercom: NSObject, ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         DispatchQueue.main.async {
             if type == .began { self.add("Ses kesintisi başladı") }
-            else { self.add("Ses kesintisi bitti, ses yeniden açılıyor"); if self.running { self.activateAudio() } }
+            else { self.add("Ses kesintisi bitti, ses yeniden açılıyor"); if self.running { self.activateAudio(); self.keepAlive?.play() } }
         }
     }
 
@@ -124,6 +164,7 @@ final class Intercom: NSObject, ObservableObject {
                 guard ok else { self.status = "Mikrofon izni yok. Ayarlar > BaSe İnterkom"; return }
                 self.running = true
                 self.activateAudio()
+                self.startKeepAlive()
                 self.startStats()
                 self.connect(as: "a")
             }
@@ -132,10 +173,12 @@ final class Intercom: NSObject, ObservableObject {
 
     func stop() {
         running = false
-        retryWork?.cancel(); answerTimeout?.cancel(); dropWork?.cancel()
+        retryWork?.cancel(); answerTimeout?.cancel(); dropWork?.cancel(); signalWork?.cancel()
         statsTimer?.invalidate(); statsTimer = nil
         closePC()
         signal?.close(); signal = nil
+        stopKeepAlive()
+        tokens.removeAll()
         let s = RTCAudioSession.sharedInstance()
         s.lockForConfiguration(); try? s.setActive(false); s.unlockForConfiguration()
         phase = .idle; status = "Kapatıldı"
@@ -160,11 +203,36 @@ final class Intercom: NSObject, ObservableObject {
         role = wantRole
         missCount = 0
         phase = .connecting; status = "Sunucuya bağlanıyor…"
-        let sig = PeerSignal(id: Intercom.prefix + room + "-" + role)
+        openSignal()
+    }
+
+    private func token(for id: String) -> String {
+        if let t = tokens[id] { return t }
+        let t = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
+        tokens[id] = t
+        return t
+    }
+
+    /// Sinyal sunucusuna (yeniden) bağlan. Ses hattına dokunmaz.
+    private var signalWork: DispatchWorkItem?
+    private func reconnectSignal(after sec: Double) {
+        guard running else { return }
+        signalWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.running == true { self?.openSignal() } }
+        signalWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + sec, execute: w)
+    }
+
+    private func openSignal() {
+        signalWork?.cancel()
+        signal?.close()
+        let id = Intercom.prefix + room + "-" + role
+        let sig = PeerSignal(id: id, token: token(for: id))
         signal = sig
         sig.onOpen = { [weak self] in
             guard let self, self.signal === sig else { return }
-            self.add("Rol: \(self.role.uppercased())")
+            self.add("Sunucu OK, rol: \(self.role.uppercased())")
+            if self.phase == .connected { return }          // hat zaten açık, sadece sinyal tazelendi
             if self.role == "a" { self.phase = .waiting; self.status = "Karşı taraf bekleniyor…" }
             else { self.call() }
         }
@@ -172,12 +240,12 @@ final class Intercom: NSObject, ObservableObject {
             guard let self, self.signal === sig else { return }
             self.add("ID dolu (\(self.role))")
             if self.role == "a" { self.connect(as: "b") }
-            else { self.retry(after: 4) { self.connect(as: "a") } }
+            else { self.retry(after: 2 + Double.random(in: 0...1)) { self.connect(as: "a") } }
         }
         sig.onClose = { [weak self] why in
             guard let self, self.signal === sig else { return }
             self.add("Sunucu koptu: \(why)")
-            self.retry(after: 3 + Double.random(in: 0...1)) { self.connect(as: "a") }
+            self.reconnectSignal(after: 1.5)
         }
         sig.onMessage = { [weak self] msg in
             guard let self, self.signal === sig else { return }
@@ -315,7 +383,7 @@ final class Intercom: NSObject, ObservableObject {
         add("Hat kapandı: \(why)")
         closePC()
         remoteLevel = 0
-        if role == "b" { phase = .broken; status = "Hat koptu, yeniden bağlanıyor…"; retry(after: 1.5) { self.call() } }
+        if role == "b" { phase = .broken; status = "Hat koptu, yeniden bağlanıyor…"; retry(after: 0.8) { self.call() } }
         else { phase = .waiting; status = "Karşı taraf bekleniyor…" }
     }
 
@@ -382,7 +450,7 @@ extension Intercom: RTCPeerConnectionDelegate {
                 self.phase = .broken; self.status = "Sinyal zayıf…"
                 let w = DispatchWorkItem { [weak self] in self?.hangUp("ICE disconnected") }
                 self.dropWork = w
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
             default: break
             }
         }

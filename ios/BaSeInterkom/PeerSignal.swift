@@ -9,21 +9,25 @@ final class PeerSignal {
     var onClose: ((String) -> Void)?
 
     let id: String
+    let token: String
     private var task: URLSessionWebSocketTask?
     private let session = URLSession(configuration: .default)
     private var heartbeat: Timer?
     private var closed = false
 
-    init(id: String) { self.id = id }
+    init(id: String, token: String) { self.id = id; self.token = token }
 
     func connect() {
-        let token = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
         let url = URL(string: "wss://0.peerjs.com/peerjs?key=peerjs&id=\(id)&token=\(token)&version=1.5.4")!
         task = session.webSocketTask(with: url)
         task?.resume()
         receive()
-        heartbeat = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            self?.send(["type": "HEARTBEAT"])
+        heartbeat = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            guard let self, !self.closed else { return }
+            self.send(["type": "HEARTBEAT"])
+            self.task?.sendPing { err in
+                if let err { DispatchQueue.main.async { self.finish("ping: \(err.localizedDescription)") } }
+            }
         }
     }
 
