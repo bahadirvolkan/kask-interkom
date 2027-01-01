@@ -16,10 +16,16 @@ final class Intercom: NSObject, ObservableObject {
     @Published var remoteLevel: Double = 0
     @Published var log: [String] = []
     @Published var room = ""
+    @Published var netInfo = ""
+    /// Karşı tarafın sesine ek kazanç (dB)
+    @Published var boost: Double = UserDefaults.standard.object(forKey: "boost") as? Double ?? 9 {
+        didSet { audioDevice.boostDB = Float(boost); UserDefaults.standard.set(boost, forKey: "boost") }
+    }
 
     static let prefix = "kaskik-v1-"
 
     private let factory: RTCPeerConnectionFactory
+    private let audioDevice = EngineAudioDevice()
     private var signal: PeerSignal?
     private var pc: RTCPeerConnection?
     private var localTrack: RTCAudioTrack?
@@ -50,9 +56,11 @@ final class Intercom: NSObject, ObservableObject {
     override init() {
         RTCInitializeSSL()
         factory = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
-                                           decoderFactory: RTCDefaultVideoDecoderFactory())
+                                           decoderFactory: RTCDefaultVideoDecoderFactory(),
+                                           audioDevice: audioDevice)
         super.init()
-        configureAudioSession()
+        audioDevice.boostDB = Float(boost)
+        audioDevice.log = { [weak self] m in DispatchQueue.main.async { self?.add(m) } }
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
                                                name: AVAudioSession.routeChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
@@ -97,31 +105,20 @@ final class Intercom: NSObject, ObservableObject {
 
     // MARK: Ses oturumu: arka plan + müzikle karışma + Bluetooth kulaklık
 
-    private func configureAudioSession() {
-        let cfg = RTCAudioSessionConfiguration.webRTC()
-        cfg.category = AVAudioSession.Category.playAndRecord.rawValue
-        cfg.mode = AVAudioSession.Mode.voiceChat.rawValue
-        cfg.categoryOptions = [.allowBluetooth, .mixWithOthers]
-        RTCAudioSessionConfiguration.setWebRTC(cfg)
-    }
-
     private func activateAudio() {
-        let s = RTCAudioSession.sharedInstance()
-        s.lockForConfiguration()
-        do { try s.setConfiguration(RTCAudioSessionConfiguration.webRTC(), active: true) }
-        catch { add("Ses oturumu: \(error.localizedDescription)") }
-        s.unlockForConfiguration()
-        s.isAudioEnabled = true
+        let s = AVAudioSession.sharedInstance()
+        do {
+            try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .mixWithOthers])
+            try s.setPreferredIOBufferDuration(0.01)
+            try s.setActive(true)
+        } catch { add("Ses oturumu: \(error.localizedDescription)") }
         applySpeaker()
     }
 
     /// Hoparlör açık: alttaki hoparlör. Kapalı: sistem seçer (kask / kulaklık / üst hoparlör).
     func applySpeaker() {
-        let s = RTCAudioSession.sharedInstance()
-        s.lockForConfiguration()
-        do { try s.overrideOutputAudioPort(speaker ? .speaker : .none) }
+        do { try AVAudioSession.sharedInstance().overrideOutputAudioPort(speaker ? .speaker : .none) }
         catch { add("Hoparlör: \(error.localizedDescription)") }
-        s.unlockForConfiguration()
         updateRoute()
     }
 
@@ -132,7 +129,7 @@ final class Intercom: NSObject, ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         DispatchQueue.main.async {
             if type == .began { self.add("Ses kesintisi başladı") }
-            else { self.add("Ses kesintisi bitti, ses yeniden açılıyor"); if self.running { self.activateAudio(); self.keepAlive?.play() } }
+            else { self.add("Ses kesintisi bitti, ses yeniden açılıyor"); if self.running { self.activateAudio(); self.keepAlive?.play(); self.audioDevice.restartIfNeeded() } }
         }
     }
 
@@ -179,8 +176,8 @@ final class Intercom: NSObject, ObservableObject {
         signal?.close(); signal = nil
         stopKeepAlive()
         tokens.removeAll()
-        let s = RTCAudioSession.sharedInstance()
-        s.lockForConfiguration(); try? s.setActive(false); s.unlockForConfiguration()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        netInfo = ""
         phase = .idle; status = "Kapatıldı"
         localLevel = 0; remoteLevel = 0
         add("Kapatıldı")
@@ -354,12 +351,14 @@ final class Intercom: NSObject, ObservableObject {
         config.iceServers = iceServers
         config.sdpSemantics = .unifiedPlan
         config.continualGatheringPolicy = .gatherContinually
+        config.audioJitterBufferMaxPackets = 25      // ~500 ms üst sınır (varsayılan 200 = 4 sn)
+        config.audioJitterBufferFastAccelerate = true
         let cons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": "true"])
         guard let pc = factory.peerConnection(with: config, constraints: cons, delegate: self) else {
             add("PeerConnection açılamadı"); return nil
         }
         let audioCons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: [
-            "googEchoCancellation": "true", "googNoiseSuppression": "true", "googAutoGainControl": "true",
+            "googEchoCancellation": "false", "googNoiseSuppression": "true", "googAutoGainControl": "true",
             "googHighpassFilter": "true"])
         let track = factory.audioTrack(with: factory.audioSource(with: audioCons), trackId: "audio0")
         track.isEnabled = !muted
@@ -395,12 +394,33 @@ final class Intercom: NSObject, ObservableObject {
             guard let self, let pc = self.pc else { return }
             pc.statistics { report in
                 var loc = 0.0, rem = 0.0
-                for s in report.statistics.values {
-                    let lvl = (s.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
-                    if s.type == "media-source" { loc = max(loc, lvl) }
-                    if s.type == "inbound-rtp" { rem = max(rem, lvl) }
+                var rtt: Double?, localCand = "", jbDelay = 0.0, jbCount = 0.0, lost = 0.0, recv = 0.0
+                let all = report.statistics
+                for s in all.values {
+                    let v = s.values
+                    let num = { (k: String) in (v[k] as? NSNumber)?.doubleValue ?? 0 }
+                    if s.type == "media-source" { loc = max(loc, num("audioLevel")) }
+                    if s.type == "inbound-rtp" {
+                        rem = max(rem, num("audioLevel"))
+                        jbDelay = num("jitterBufferDelay"); jbCount = num("jitterBufferEmittedCount")
+                        lost = num("packetsLost"); recv = num("packetsReceived")
+                    }
+                    if s.type == "candidate-pair", (v["nominated"] as? NSNumber)?.boolValue == true,
+                       (v["state"] as? String) == "succeeded" {
+                        if let r = v["currentRoundTripTime"] as? NSNumber { rtt = r.doubleValue }
+                        localCand = v["localCandidateId"] as? String ?? ""
+                    }
                 }
-                DispatchQueue.main.async { self.localLevel = loc; self.remoteLevel = rem }
+                let ctype = (all[localCand]?.values["candidateType"] as? String) ?? ""
+                var parts: [String] = []
+                if let rtt { parts.append("gidiş-dönüş \(Int(rtt * 1000)) ms") }
+                if jbCount > 0 { parts.append("tampon \(Int(jbDelay / jbCount * 1000)) ms") }
+                if recv > 0 { parts.append(String(format: "kayıp %%%.1f", lost / (lost + recv) * 100)) }
+                if !ctype.isEmpty { parts.append(ctype == "relay" ? "aktarma sunucusu" : "doğrudan") }
+                DispatchQueue.main.async {
+                    self.localLevel = loc; self.remoteLevel = rem
+                    self.netInfo = parts.joined(separator: " · ")
+                }
             }
         }
     }

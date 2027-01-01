@@ -13,6 +13,7 @@
 		7404BA9311EB48682CB13161 /* WebRTC.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F86F2BCC0EFE16B06292A03A /* WebRTC.xcframework */; };
 		85E837B5634D06A3EF6A5626 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F0711D2E82557A4B770147B /* App.swift */; };
 		C2976E2C9E3F81C48BB5434E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D256D4F7DDA33F06502A9C15 /* Assets.xcassets */; };
+		F4B7659746F3B54D1551755E /* EngineAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -31,6 +32,7 @@
 
 /* Begin PBXFileReference section */
 		07ECD7B301C6CF45193135BB /* BaSeInterkom.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BaSeInterkom.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineAudioDevice.swift; sourceTree = "<group>"; };
 		6F0711D2E82557A4B770147B /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		7963E6B61A2364BA2A5361DA /* PeerSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerSignal.swift; sourceTree = "<group>"; };
 		CB01B2BB26D2266D82847514 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -72,6 +74,7 @@
 			children = (
 				6F0711D2E82557A4B770147B /* App.swift */,
 				D256D4F7DDA33F06502A9C15 /* Assets.xcassets */,
+				6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */,
 				CB01B2BB26D2266D82847514 /* Info.plist */,
 				E6B306ECA3A5136F30592DED /* Intercom.swift */,
 				7963E6B61A2364BA2A5361DA /* PeerSignal.swift */,
@@ -162,6 +165,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				85E837B5634D06A3EF6A5626 /* App.swift in Sources */,
+				F4B7659746F3B54D1551755E /* EngineAudioDevice.swift in Sources */,
 				33E9D0D8A2F80CBAB0D346E9 /* Intercom.swift in Sources */,
 				17BD5A23593292E4DE961C66 /* PeerSignal.swift in Sources */,
 			);

@@ -72,6 +72,11 @@ struct ContentView: View {
             meter("Benim mikrofonum", ic.localLevel)
             meter("Karşı taraf", ic.remoteLevel)
             Text(ic.route).font(.footnote.monospaced()).foregroundStyle(.secondary)
+            if !ic.netInfo.isEmpty { Text(ic.netInfo).font(.footnote.monospaced()).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Karşı tarafın sesi: +\(Int(ic.boost)) dB").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $ic.boost, in: 0...18, step: 3)
+            }
             big(ic.speaker ? "Hoparlör: AÇIK" : "Hoparlör: kapalı", color: ic.speaker ? Color(red: 0.13, green: 0.19, blue: 0.29) : Color(white: 0.2)) { ic.speaker.toggle() }
             big(ic.muted ? "Sesi aç" : "Sessize al", color: ic.muted ? .red : Color(white: 0.2)) { ic.muted.toggle() }
             if ic.phase != .connected { qr(for: ic.room) }
