@@ -40,6 +40,10 @@ final class Intercom: NSObject, ObservableObject {
     private var answerTimeout: DispatchWorkItem?
     private var dropWork: DispatchWorkItem?
     private var statsTimer: Timer?
+    // yol kaydı için 2 sn pencere
+    private var tick = 0
+    private var peakLoc = 0.0, peakRem = 0.0
+    private var prev: [String: Double] = [:]
     private var tokens: [String: String] = [:]      // id -> sabit token: yeniden bağlanınca ID-TAKEN olmaz
     private var keepAlive: AVAudioPlayer?
     private let pathMonitor = NWPathMonitor()
@@ -137,7 +141,9 @@ final class Intercom: NSObject, ObservableObject {
         let r = AVAudioSession.sharedInstance().currentRoute
         let inp = r.inputs.map { $0.portName }.joined(separator: ", ")
         let out = r.outputs.map { $0.portName }.joined(separator: ", ")
-        route = "Mikrofon: \(inp.isEmpty ? "-" : inp)\nÇıkış: \(out.isEmpty ? "-" : out)"
+        let newRoute = "Mikrofon: \(inp.isEmpty ? "-" : inp)\nÇıkış: \(out.isEmpty ? "-" : out)"
+        if newRoute != route { TripLog.shared.write("ROTA giriş=\(inp) çıkış=\(out)") }
+        route = newRoute
     }
 
     // MARK: Başlat / durdur
@@ -351,14 +357,14 @@ final class Intercom: NSObject, ObservableObject {
         config.iceServers = iceServers
         config.sdpSemantics = .unifiedPlan
         config.continualGatheringPolicy = .gatherContinually
-        config.audioJitterBufferMaxPackets = 25      // ~500 ms üst sınır (varsayılan 200 = 4 sn)
+        config.audioJitterBufferMaxPackets = 50      // ~1 sn üst sınır: yol takılmasında cümle kaybolmasın (varsayılan 200 = 4 sn)
         config.audioJitterBufferFastAccelerate = true
         let cons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": "true"])
         guard let pc = factory.peerConnection(with: config, constraints: cons, delegate: self) else {
             add("PeerConnection açılamadı"); return nil
         }
         let audioCons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: [
-            "googEchoCancellation": "false", "googNoiseSuppression": "true", "googAutoGainControl": "true",
+            "googEchoCancellation": "false", "googNoiseSuppression": "false", "googAutoGainControl": "false",
             "googHighpassFilter": "true"])
         let track = factory.audioTrack(with: factory.audioSource(with: audioCons), trackId: "audio0")
         track.isEnabled = !muted
@@ -395,6 +401,7 @@ final class Intercom: NSObject, ObservableObject {
             pc.statistics { report in
                 var loc = 0.0, rem = 0.0
                 var rtt: Double?, localCand = "", jbDelay = 0.0, jbCount = 0.0, lost = 0.0, recv = 0.0
+                var concealed = 0.0, samples = 0.0, flushes = 0.0, sent = 0.0
                 let all = report.statistics
                 for s in all.values {
                     let v = s.values
@@ -404,7 +411,10 @@ final class Intercom: NSObject, ObservableObject {
                         rem = max(rem, num("audioLevel"))
                         jbDelay = num("jitterBufferDelay"); jbCount = num("jitterBufferEmittedCount")
                         lost = num("packetsLost"); recv = num("packetsReceived")
+                        concealed = num("concealedSamples"); samples = num("totalSamplesReceived")
+                        flushes = num("jitterBufferFlushes")
                     }
+                    if s.type == "outbound-rtp" { sent = num("packetsSent") }
                     if s.type == "candidate-pair", (v["nominated"] as? NSNumber)?.boolValue == true,
                        (v["state"] as? String) == "succeeded" {
                         if let r = v["currentRoundTripTime"] as? NSNumber { rtt = r.doubleValue }
@@ -420,6 +430,21 @@ final class Intercom: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     self.localLevel = loc; self.remoteLevel = rem
                     self.netInfo = parts.joined(separator: " · ")
+                    self.peakLoc = max(self.peakLoc, loc); self.peakRem = max(self.peakRem, rem)
+                    self.tick += 1
+                    if self.tick % 4 == 0 {
+                        let cur = ["recv": recv, "lost": lost, "conc": concealed, "samp": samples, "sent": sent]
+                        let d = { (k: String) in (cur[k] ?? 0) - (self.prev[k] ?? 0) }
+                        let concPct = d("samp") > 0 ? d("conc") / d("samp") * 100 : 0
+                        TripLog.shared.write(String(format:
+                            "STAT faz=%@ gönd=%.0f al=%.0f kayıp=%.0f gizlenen=%%%.0f flush=%.0f rtt=%@ tampon=%@ mic=%.2f karşı=%.2f %@",
+                            "\(self.phase)", d("sent"), d("recv"), d("lost"), concPct, flushes,
+                            rtt.map { "\(Int($0 * 1000))" } ?? "-",
+                            jbCount > 0 ? "\(Int(jbDelay / jbCount * 1000))" : "-",
+                            self.peakLoc, self.peakRem, ctype))
+                        self.prev = cur
+                        self.peakLoc = 0; self.peakRem = 0
+                    }
                 }
             }
         }
@@ -428,6 +453,7 @@ final class Intercom: NSObject, ObservableObject {
     func add(_ line: String) {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
         log.insert("\(f.string(from: Date())) \(line)", at: 0)
+        TripLog.shared.write("OLAY \(line)")
         if log.count > 60 { log.removeLast() }
     }
 }

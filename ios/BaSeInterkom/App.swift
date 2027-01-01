@@ -58,6 +58,10 @@ struct ContentView: View {
             Text("Öbür telefon bu QR'ı kamerayla okutsun, uygulama o odayla açılır.")
                 .font(.footnote).foregroundStyle(.secondary)
             big("Bağlan", color: Color(red: 0.18, green: 0.49, blue: 0.2)) { ic.start(room: roomText) }
+            ShareLink(item: TripLog.shared.url) {
+                Text("Yol kaydını paylaş").font(.callout).frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(Color(white: 0.13)).foregroundStyle(.white).clipShape(RoundedRectangle(cornerRadius: 12))
+            }
             Text("Önce kaskı telefona Bluetooth ile bağla. Bağlandıktan sonra ana ekrana dönebilir, müzik açabilir, telefonu kilitleyebilirsin.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
@@ -80,6 +84,10 @@ struct ContentView: View {
             big(ic.speaker ? "Hoparlör: AÇIK" : "Hoparlör: kapalı", color: ic.speaker ? Color(red: 0.13, green: 0.19, blue: 0.29) : Color(white: 0.2)) { ic.speaker.toggle() }
             big(ic.muted ? "Sesi aç" : "Sessize al", color: ic.muted ? .red : Color(white: 0.2)) { ic.muted.toggle() }
             if ic.phase != .connected { qr(for: ic.room) }
+            ShareLink(item: TripLog.shared.url) {
+                Text("Yol kaydını paylaş").font(.callout.bold()).frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(Color(white: 0.16)).foregroundStyle(.white).clipShape(RoundedRectangle(cornerRadius: 12))
+            }
             big("Kapat", color: Color(red: 0.35, green: 0.12, blue: 0.12)) { ic.stop() }
         }
     }

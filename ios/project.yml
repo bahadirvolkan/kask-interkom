@@ -16,7 +16,7 @@ targets:
       properties:
         CFBundleDisplayName: BaSe İnterkom
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "5"
+        CFBundleVersion: "6"
         NSMicrophoneUsageDescription: Kasktaki mikrofondan karşı tarafla konuşabilmen için mikrofon gerekiyor.
         UIBackgroundModes: [audio]
         UILaunchScreen: {}
