@@ -55,6 +55,8 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     private(set) var isInitialized = false
     private(set) var isPlayoutInitialized = false
     private(set) var isRecordingInitialized = false
+    /// Oturum açık (Bağlan ile Kapat arası): motor bu sürece çalışır, yeniden kurulumlar buna bakar.
+    private var active = false
     private(set) var isPlaying = false
     private(set) var isRecording = false
 
@@ -100,7 +102,7 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     func terminateDevice() -> Bool {
         engine.stop()
         if let observer { NotificationCenter.default.removeObserver(observer) }
-        isPlaying = false; isRecording = false
+        isPlaying = false; isRecording = false; active = false
         isInitialized = false
         return true
     }
@@ -108,8 +110,19 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     func initializePlayout() -> Bool { isPlayoutInitialized = true; return true }
     func initializeRecording() -> Bool { isRecordingInitialized = true; return true }
 
-    func startPlayout() -> Bool { isPlaying = true; return ensureRunning() }
-    func startRecording() -> Bool { isRecording = true; return ensureRunning() }
+    func startPlayout() -> Bool { isPlaying = true; active = true; return ensureRunning() }
+    func startRecording() -> Bool { isRecording = true; active = true; return ensureRunning() }
+
+    /// Bağlan'a basılınca (uygulama önde) motoru hemen aç: karşı taraf sonra, telefon cepteyken bağlansa da
+    /// mikrofon zaten açık olur. iOS arka planda mikrofonu sıfırdan açtırmaz ('!rec' hatası).
+    func prewarm() {
+        let work = { [weak self] in
+            guard let self else { return }
+            self.active = true
+            if !self.ensureRunning() { self.log?("Ses motoru önden açılamadı") }
+        }
+        if let adm { adm.dispatchAsync(work) } else { work() }
+    }
 
     // Hat kapanınca motor DURMAZ: arka planda mikrofon yeniden açılamaz (iOS izin vermez),
     // bu yüzden oturum boyunca motor çalışır, yalnız veri akışı kesilir. Motoru yalnız shutdown() durdurur.
@@ -121,14 +134,14 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     /// Ses akmıyorsa (gönderilen paket 0) motoru baştan kur.
     func forceRestart(_ why: String) {
         adm?.dispatchAsync { [weak self] in
-            guard let self, self.isPlaying || self.isRecording else { return }
+            guard let self, self.active else { return }
             self.rebuild(reason: why)
         }
     }
 
     /// Uygulama "Kapat" dediğinde: motoru hemen durdur (WebRTC'nin geç durdurmasını bekleme).
     func shutdown() {
-        isPlaying = false; isRecording = false
+        isPlaying = false; isRecording = false; active = false
         engine.stop()
     }
 
@@ -266,7 +279,7 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     }
 
     private func rebuild(reason: String) {
-        let wasRunning = isPlaying || isRecording
+        let wasRunning = active
         engine.stop()
         if graphBuilt { connectInput() }
         resetRing()
@@ -281,7 +294,7 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     /// Kesinti/rota sonrası dışarıdan çağrılır.
     func restartIfNeeded() {
         adm?.dispatchAsync { [weak self] in
-            guard let self, self.isPlaying || self.isRecording, !self.engine.isRunning else { return }
+            guard let self, self.active, !self.engine.isRunning else { return }
             self.rebuild(reason: "kesinti sonrası")
         }
     }

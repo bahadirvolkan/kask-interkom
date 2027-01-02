@@ -203,6 +203,7 @@ final class Intercom: NSObject, ObservableObject {
                 guard ok else { self.status = "Mikrofon izni yok. Ayarlar > BaSe İnterkom"; return }
                 self.running = true
                 self.activateAudio()
+                self.audioDevice.prewarm()
                 self.startKeepAlive()
                 self.startStats()
                 self.connect(as: "a")
@@ -412,7 +413,7 @@ final class Intercom: NSObject, ObservableObject {
         config.iceServers = iceServers
         config.sdpSemantics = .unifiedPlan
         config.continualGatheringPolicy = .gatherContinually
-        config.audioJitterBufferMaxPackets = 50      // ~1 sn üst sınır: yol takılmasında cümle kaybolmasın (varsayılan 200 = 4 sn)
+        config.audioJitterBufferMaxPackets = 20      // ~0,4 sn üst sınır: 01-02 yol kaydı 1 sn sınırda tampon 0,5 sn+ şişti, ağ kaybı ~0
         config.audioJitterBufferFastAccelerate = true
         let cons = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: ["DtlsSrtpKeyAgreement": "true"])
         guard let pc = factory.peerConnection(with: config, constraints: cons, delegate: self) else {
