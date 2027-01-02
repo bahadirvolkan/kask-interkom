@@ -122,6 +122,12 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
         return true
     }
 
+    /// Uygulama "Kapat" dediğinde: motoru hemen durdur (WebRTC'nin geç durdurmasını bekleme).
+    func shutdown() {
+        isPlaying = false; isRecording = false
+        engine.stop()
+    }
+
     // MARK: Grafik
 
     private func ensureRunning() -> Bool {

@@ -126,21 +126,30 @@ final class Intercom: NSObject, ObservableObject {
     private func activateAudio() {
         let s = AVAudioSession.sharedInstance()
         do {
-            try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .mixWithOthers])
+            try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .mixWithOthers, .defaultToSpeaker])   // kask yoksa ahize değil alt hoparlör
             try s.setPreferredIOBufferDuration(0.01)
             try s.setActive(true)
         } catch { add("Ses oturumu: \(error.localizedDescription)") }
         applySpeaker()
     }
 
-    /// Hoparlör açık: alttaki hoparlör. Kapalı: sistem seçer (kask / kulaklık / üst hoparlör).
+    /// Hoparlör açık: her zaman alttaki hoparlör. Kapalı: kask bağlıysa kask, değilse alt hoparlör.
     func applySpeaker() {
         do { try AVAudioSession.sharedInstance().overrideOutputAudioPort(speaker ? .speaker : .none) }
         catch { add("Hoparlör: \(error.localizedDescription)") }
         updateRoute()
     }
 
-    @objc private func routeChanged() { DispatchQueue.main.async { self.updateRoute() } }
+    @objc private func routeChanged(_ n: Notification) {
+        let reason = (n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
+        DispatchQueue.main.async {
+            if reason == .oldDeviceUnavailable, self.running {
+                self.add("Kask/kulaklık ayrıldı, ses alt hoparlöre")
+                self.applySpeaker()
+            }
+            self.updateRoute()
+        }
+    }
 
     @objc private func interrupted(_ n: Notification) {
         guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -188,6 +197,22 @@ final class Intercom: NSObject, ObservableObject {
         }
     }
 
+    /// Ses oturumunu bırak: Instagram vb. kendi normal çıkışına (hoparlör) döner.
+    private func releaseSession(attempt: Int) {
+        let s = AVAudioSession.sharedInstance()
+        try? s.overrideOutputAudioPort(.none)
+        do {
+            try s.setActive(false, options: .notifyOthersOnDeactivation)
+            TripLog.shared.write("OLAY ses oturumu bırakıldı")
+        } catch {
+            guard attempt < 4, !running else { add("Ses oturumu bırakılamadı: \(error.localizedDescription)"); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, !self.running else { return }
+                self.releaseSession(attempt: attempt + 1)
+            }
+        }
+    }
+
     func stop() {
         running = false
         retryWork?.cancel(); answerTimeout?.cancel(); dropWork?.cancel(); signalWork?.cancel()
@@ -196,7 +221,8 @@ final class Intercom: NSObject, ObservableObject {
         signal?.close(); signal = nil
         stopKeepAlive()
         tokens.removeAll()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        audioDevice.shutdown()      // motor durmadan oturum kapanmaz, öbür uygulamalar ahizede kalır
+        releaseSession(attempt: 0)
         netInfo = ""
         phase = .idle; status = "Kapatıldı"
         localLevel = 0; remoteLevel = 0
