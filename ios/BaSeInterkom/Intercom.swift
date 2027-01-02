@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import WebRTC
 import Network
+import UIKit
 
 /// İki telefon arasında açık ses hattı. Aynı oda adı = otomatik eşleşme (A bekler, B arar).
 final class Intercom: NSObject, ObservableObject {
@@ -58,6 +59,8 @@ final class Intercom: NSObject, ObservableObject {
     private var lastPath = ""
     private var lossPct: Double?
     private var codecLogged = false
+    private var zeroSent = 0, zeroRecv = 0
+    private var jbNow: Int?
 
     private let iceServers = [
         RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]),
@@ -83,6 +86,8 @@ final class Intercom: NSObject, ObservableObject {
                                                name: AVAudioSession.routeChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(becameActive),
+                                               name: UIApplication.didBecomeActiveNotification, object: nil)
         updateRoute()
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let desc = path.status == .satisfied ? path.availableInterfaces.map { "\($0.type)" }.joined(separator: ",") : "yok"
@@ -149,6 +154,14 @@ final class Intercom: NSObject, ObservableObject {
             }
             self.updateRoute()
         }
+    }
+
+    /// Uygulamaya dönünce: kesinti bitti bildirimi hiç gelmemiş olabilir, sesi garantiye al.
+    @objc private func becameActive() {
+        guard running else { return }
+        activateAudio()
+        keepAlive?.play()
+        audioDevice.restartIfNeeded()
     }
 
     @objc private func interrupted(_ n: Notification) {
@@ -315,9 +328,9 @@ final class Intercom: NSObject, ObservableObject {
                 DispatchQueue.main.async { self.remoteSet = true; self.flushCandidates() }
                 pc.answer(for: self.mediaConstraints()) { raw, err in
                     guard let raw else { DispatchQueue.main.async { self.add("Answer hata: \(err?.localizedDescription ?? "?")") }; return }
-                    let answer = RTCSessionDescription(type: .answer, sdp: Intercom.tuneOpus(raw.sdp))
-                    pc.setLocalDescription(answer) { _ in
+                    self.setLocal(pc, raw) { answer in
                         DispatchQueue.main.async {
+                            self.add("SDP: " + (answer.sdp.components(separatedBy: "\r\n").first { $0.hasPrefix("m=audio") } ?? "-"))
                             self.signal?.send(["type": "ANSWER", "dst": src, "payload": [
                                 "sdp": ["type": "answer", "sdp": answer.sdp],
                                 "type": "media", "connectionId": self.connectionId, "browser": "ios"]])
@@ -374,9 +387,9 @@ final class Intercom: NSObject, ObservableObject {
         guard let pc = makePC() else { return }
         pc.offer(for: mediaConstraints()) { [weak self] raw, err in
             guard let self, let raw else { return }
-            let offer = RTCSessionDescription(type: .offer, sdp: Intercom.tuneOpus(raw.sdp))
-            pc.setLocalDescription(offer) { _ in
+            self.setLocal(pc, raw) { offer in
                 DispatchQueue.main.async {
+                    self.add("SDP: " + (offer.sdp.components(separatedBy: "\r\n").first { $0.hasPrefix("m=audio") } ?? "-"))
                     self.signal?.send(["type": "OFFER", "dst": self.partnerId, "payload": [
                         "sdp": ["type": "offer", "sdp": offer.sdp],
                         "type": "media", "connectionId": self.connectionId, "browser": "ios", "metadata": NSNull()]])
@@ -411,30 +424,39 @@ final class Intercom: NSObject, ObservableObject {
         let track = factory.audioTrack(with: factory.audioSource(with: audioCons), trackId: "audio0")
         track.isEnabled = !muted
         pc.add(track, streamIds: ["stream0"])
-        preferRed(pc)
         localTrack = track
         codecLogged = false; lossPct = nil
+        prev = [:]; zeroSent = 0; zeroRecv = 0
         remoteSet = false
         pendingCandidates.removeAll()
         self.pc = pc
         return pc
     }
 
-    /// Codec sırası: RED (yedekli Opus) varsa önce o.
-    private func preferRed(_ pc: RTCPeerConnection) {
-        let caps = factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindAudio).codecs
-        guard let red = caps.first(where: { $0.name.lowercased() == "red" }) else {
-            add("RED yok, yalnız Opus FEC"); return
-        }
-        let rest = caps.filter { $0.name.lowercased() != "red" }
-        for t in pc.transceivers where t.mediaType == .audio {
-            do { try t.setCodecPreferences([red] + rest) } catch { add("Codec sırası: \(error.localizedDescription)") }
+    /// Ayarlı SDP'yi uygula; kabul edilmezse orijinaliyle devam et (hat asla bu yüzden kurulamaz olmasın).
+    private func setLocal(_ pc: RTCPeerConnection, _ raw: RTCSessionDescription, done: @escaping (RTCSessionDescription) -> Void) {
+        let tuned = RTCSessionDescription(type: raw.type, sdp: Intercom.tuneOpus(raw.sdp))
+        pc.setLocalDescription(tuned) { [weak self] err in
+            guard let err else { done(tuned); return }
+            DispatchQueue.main.async { self?.add("SDP ayarı reddedildi (\(err.localizedDescription)), orijinal kullanılıyor") }
+            pc.setLocalDescription(raw) { err2 in
+                if let err2 { DispatchQueue.main.async { self?.add("SDP hata: \(err2.localizedDescription)") }; return }
+                done(raw)
+            }
         }
     }
 
     /// Opus: hat içi hata düzeltme (FEC) açık, susunca paket kesme (DTX) kapalı, 40 kbps üst sınır.
     static func tuneOpus(_ sdp: String) -> String {
         var lines = sdp.components(separatedBy: "\r\n")
+        // RED (yedekli Opus): m=audio satırında en başa al -> her paket bir önceki sesi de taşır
+        if let red = lines.lazy.compactMap({ l -> String? in
+            guard l.hasPrefix("a=rtpmap:"), l.lowercased().contains(" red/48000") else { return nil }
+            return String(l.dropFirst(9).prefix(while: { $0 != " " }))
+        }).first, let mi = lines.firstIndex(where: { $0.hasPrefix("m=audio") }) {
+            var f = lines[mi].split(separator: " ").map(String.init)
+            if f.count > 3, let k = f[3...].firstIndex(of: red), k != 3 { f.remove(at: k); f.insert(red, at: 3); lines[mi] = f.joined(separator: " ") }
+        }
         guard let pt = lines.lazy.compactMap({ l -> String? in
             guard l.hasPrefix("a=rtpmap:"), l.lowercased().contains(" opus/48000") else { return nil }
             return String(l.dropFirst(9).prefix(while: { $0 != " " }))
@@ -504,7 +526,6 @@ final class Intercom: NSObject, ObservableObject {
                 let ctype = (all[localCand]?.values["candidateType"] as? String) ?? ""
                 var parts: [String] = []
                 if let rtt { parts.append("gidiş-dönüş \(Int(rtt * 1000)) ms") }
-                if jbCount > 0 { parts.append("tampon \(Int(jbDelay / jbCount * 1000)) ms") }
                 if !ctype.isEmpty { parts.append(ctype == "relay" ? "aktarma sunucusu" : "doğrudan") }
                 let codecName = { (id: String) -> String in
                     guard let c = all[id]?.values else { return "?" }
@@ -514,13 +535,15 @@ final class Intercom: NSObject, ObservableObject {
                 let codecs = codecIn.isEmpty ? nil : "giden \(codecName(codecOut)) · gelen \(codecName(codecIn))"
                 DispatchQueue.main.async {
                     if !self.codecLogged, let codecs { self.codecLogged = true; self.add("Codec: \(codecs)") }
+                    if let j = self.jbNow { parts.append("tampon \(j) ms") }
                     if let l = self.lossPct { parts.append(String(format: "kayıp %%%.0f (2 sn)", l)) }
                     self.localLevel = loc; self.remoteLevel = rem
                     self.netInfo = parts.joined(separator: " · ")
                     self.peakLoc = max(self.peakLoc, loc); self.peakRem = max(self.peakRem, rem)
                     self.tick += 1
                     if self.tick % 4 == 0 {
-                        let cur = ["recv": recv, "lost": lost, "conc": concealed, "samp": samples, "sent": sent]
+                        let cur = ["recv": recv, "lost": lost, "conc": concealed, "samp": samples, "sent": sent,
+                                   "jbd": jbDelay, "jbc": jbCount]
                         let d = { (k: String) in (cur[k] ?? 0) - (self.prev[k] ?? 0) }
                         let concPct = d("samp") > 0 ? d("conc") / d("samp") * 100 : 0
                         self.lossPct = d("recv") + d("lost") > 0 ? max(0, d("lost")) / (d("recv") + max(0, d("lost"))) * 100 : nil
@@ -528,13 +551,33 @@ final class Intercom: NSObject, ObservableObject {
                             "STAT faz=%@ gönd=%.0f al=%.0f kayıp=%.0f gizlenen=%%%.0f flush=%.0f rtt=%@ tampon=%@ mic=%.2f karşı=%.2f %@",
                             "\(self.phase)", d("sent"), d("recv"), d("lost"), concPct, flushes,
                             rtt.map { "\(Int($0 * 1000))" } ?? "-",
-                            jbCount > 0 ? "\(Int(jbDelay / jbCount * 1000))" : "-",
+                            d("jbc") > 0 ? "\(Int(d("jbd") / d("jbc") * 1000))" : "-",
                             self.peakLoc, self.peakRem, ctype))
                         self.prev = cur
+                        self.jbNow = d("jbc") > 0 ? Int(d("jbd") / d("jbc") * 1000) : nil
+                        self.watchdog(sent: d("sent"), recv: d("recv"))
                         self.peakLoc = 0; self.peakRem = 0
                     }
                 }
             }
+        }
+    }
+
+    /// Bağlı görünüp ses akmıyorsa kendiliğinden onar.
+    private func watchdog(sent: Double, recv: Double) {
+        guard running, phase == .connected else { zeroSent = 0; zeroRecv = 0; return }
+        zeroSent = sent <= 0 ? zeroSent + 1 : 0
+        zeroRecv = recv <= 0 ? zeroRecv + 1 : 0
+        if zeroSent == 2 {
+            add("Mikrofon akmıyor (motor \(audioDevice.engineRunning ? "açık" : "kapalı")), ses yeniden kuruluyor")
+            activateAudio()
+            audioDevice.forceRestart("gönderim durdu")
+        }
+        if zeroRecv >= 3 {
+            zeroRecv = 0
+            add("Karşıdan ses gelmiyor, hat yenileniyor")
+            if !partnerId.isEmpty { signal?.send(["type": "LEAVE", "dst": partnerId]) }
+            hangUp("ses gelmiyor")
         }
     }
 

@@ -111,15 +111,19 @@ final class EngineAudioDevice: NSObject, RTCAudioDevice {
     func startPlayout() -> Bool { isPlaying = true; return ensureRunning() }
     func startRecording() -> Bool { isRecording = true; return ensureRunning() }
 
-    func stopPlayout() -> Bool {
-        isPlaying = false
-        if !isRecording { engine.stop() }
-        return true
-    }
-    func stopRecording() -> Bool {
-        isRecording = false
-        if !isPlaying { engine.stop() }
-        return true
+    // Hat kapanınca motor DURMAZ: arka planda mikrofon yeniden açılamaz (iOS izin vermez),
+    // bu yüzden oturum boyunca motor çalışır, yalnız veri akışı kesilir. Motoru yalnız shutdown() durdurur.
+    func stopPlayout() -> Bool { isPlaying = false; return true }
+    func stopRecording() -> Bool { isRecording = false; return true }
+
+    var engineRunning: Bool { engine.isRunning }
+
+    /// Ses akmıyorsa (gönderilen paket 0) motoru baştan kur.
+    func forceRestart(_ why: String) {
+        adm?.dispatchAsync { [weak self] in
+            guard let self, self.isPlaying || self.isRecording else { return }
+            self.rebuild(reason: why)
+        }
     }
 
     /// Uygulama "Kapat" dediğinde: motoru hemen durdur (WebRTC'nin geç durdurmasını bekleme).
