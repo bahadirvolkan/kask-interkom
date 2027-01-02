@@ -7,7 +7,13 @@ targets:
   BaSeInterkom:
     type: application
     platform: iOS
-    sources: [BaSeInterkom]
+    sources:
+      - BaSeInterkom
+      - path: ../../_tools/rnnoise-src/src
+        name: rnnoise
+        buildPhase: sources
+        includes: [denoise.c, rnn.c, pitch.c, kiss_fft.c, celt_lpc.c, nnet.c, nnet_default.c,
+                   parse_lpcnet_weights.c, rnnoise_data.c, rnnoise_tables.c]
     dependencies:
       - framework: ../../_tools/webrtc-137/WebRTC.xcframework
         embed: true
@@ -16,7 +22,7 @@ targets:
       properties:
         CFBundleDisplayName: BaSe İnterkom
         CFBundleShortVersionString: "0.1.0"
-        CFBundleVersion: "6"
+        CFBundleVersion: "7"
         NSMicrophoneUsageDescription: Kasktaki mikrofondan karşı tarafla konuşabilmen için mikrofon gerekiyor.
         UIBackgroundModes: [audio]
         UILaunchScreen: {}
@@ -35,3 +41,6 @@ targets:
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_BITCODE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: BaSeInterkom/Bridging.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../../_tools/rnnoise-src/include", "$(SRCROOT)/../../_tools/rnnoise-src/src"]
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES

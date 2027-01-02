@@ -21,6 +21,14 @@ final class Intercom: NSObject, ObservableObject {
     @Published var boost: Double = UserDefaults.standard.object(forKey: "boost") as? Double ?? 9 {
         didSet { audioDevice.boostDB = Float(boost); UserDefaults.standard.set(boost, forKey: "boost") }
     }
+    /// Gelen seste yapay zekâ gürültü temizleme (RNNoise)
+    @Published var denoise: Bool = UserDefaults.standard.object(forKey: "denoise") as? Bool ?? true {
+        didSet { audioDevice.denoise = denoise; UserDefaults.standard.set(denoise, forKey: "denoise") }
+    }
+    /// Müzik yalnız konuşma varken kısılsın
+    @Published var duckMusic: Bool = UserDefaults.standard.object(forKey: "duckMusic") as? Bool ?? true {
+        didSet { audioDevice.duckMusic = duckMusic; UserDefaults.standard.set(duckMusic, forKey: "duckMusic") }
+    }
 
     static let prefix = "kaskik-v1-"
 
@@ -48,6 +56,8 @@ final class Intercom: NSObject, ObservableObject {
     private var keepAlive: AVAudioPlayer?
     private let pathMonitor = NWPathMonitor()
     private var lastPath = ""
+    private var lossPct: Double?
+    private var codecLogged = false
 
     private let iceServers = [
         RTCIceServer(urlStrings: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]),
@@ -58,12 +68,16 @@ final class Intercom: NSObject, ObservableObject {
     ]
 
     override init() {
+        // RED: her paket bir önceki sesi de taşır, tek paket kaybı tamamen kurtarılır
+        RTCInitFieldTrialDictionary(["WebRTC-Audio-Red-For-Opus": "Enabled"])
         RTCInitializeSSL()
         factory = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
                                            decoderFactory: RTCDefaultVideoDecoderFactory(),
                                            audioDevice: audioDevice)
         super.init()
         audioDevice.boostDB = Float(boost)
+        audioDevice.denoise = denoise
+        audioDevice.duckMusic = duckMusic
         audioDevice.log = { [weak self] m in DispatchQueue.main.async { self?.add(m) } }
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged),
                                                name: AVAudioSession.routeChangeNotification, object: nil)
@@ -273,8 +287,9 @@ final class Intercom: NSObject, ObservableObject {
                 guard let self else { return }
                 if let err { DispatchQueue.main.async { self.add("Offer hata: \(err.localizedDescription)") }; return }
                 DispatchQueue.main.async { self.remoteSet = true; self.flushCandidates() }
-                pc.answer(for: self.mediaConstraints()) { answer, err in
-                    guard let answer else { DispatchQueue.main.async { self.add("Answer hata: \(err?.localizedDescription ?? "?")") }; return }
+                pc.answer(for: self.mediaConstraints()) { raw, err in
+                    guard let raw else { DispatchQueue.main.async { self.add("Answer hata: \(err?.localizedDescription ?? "?")") }; return }
+                    let answer = RTCSessionDescription(type: .answer, sdp: Intercom.tuneOpus(raw.sdp))
                     pc.setLocalDescription(answer) { _ in
                         DispatchQueue.main.async {
                             self.signal?.send(["type": "ANSWER", "dst": src, "payload": [
@@ -331,8 +346,9 @@ final class Intercom: NSObject, ObservableObject {
         partnerId = Intercom.prefix + room + "-a"
         connectionId = "mc_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)).lowercased()
         guard let pc = makePC() else { return }
-        pc.offer(for: mediaConstraints()) { [weak self] offer, err in
-            guard let self, let offer else { return }
+        pc.offer(for: mediaConstraints()) { [weak self] raw, err in
+            guard let self, let raw else { return }
+            let offer = RTCSessionDescription(type: .offer, sdp: Intercom.tuneOpus(raw.sdp))
             pc.setLocalDescription(offer) { _ in
                 DispatchQueue.main.async {
                     self.signal?.send(["type": "OFFER", "dst": self.partnerId, "payload": [
@@ -369,11 +385,48 @@ final class Intercom: NSObject, ObservableObject {
         let track = factory.audioTrack(with: factory.audioSource(with: audioCons), trackId: "audio0")
         track.isEnabled = !muted
         pc.add(track, streamIds: ["stream0"])
+        preferRed(pc)
         localTrack = track
+        codecLogged = false; lossPct = nil
         remoteSet = false
         pendingCandidates.removeAll()
         self.pc = pc
         return pc
+    }
+
+    /// Codec sırası: RED (yedekli Opus) varsa önce o.
+    private func preferRed(_ pc: RTCPeerConnection) {
+        let caps = factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindAudio).codecs
+        guard let red = caps.first(where: { $0.name.lowercased() == "red" }) else {
+            add("RED yok, yalnız Opus FEC"); return
+        }
+        let rest = caps.filter { $0.name.lowercased() != "red" }
+        for t in pc.transceivers where t.mediaType == .audio {
+            do { try t.setCodecPreferences([red] + rest) } catch { add("Codec sırası: \(error.localizedDescription)") }
+        }
+    }
+
+    /// Opus: hat içi hata düzeltme (FEC) açık, susunca paket kesme (DTX) kapalı, 40 kbps üst sınır.
+    static func tuneOpus(_ sdp: String) -> String {
+        var lines = sdp.components(separatedBy: "\r\n")
+        guard let pt = lines.lazy.compactMap({ l -> String? in
+            guard l.hasPrefix("a=rtpmap:"), l.lowercased().contains(" opus/48000") else { return nil }
+            return String(l.dropFirst(9).prefix(while: { $0 != " " }))
+        }).first else { return sdp }
+        let want = ["useinbandfec": "1", "usedtx": "0", "maxaveragebitrate": "40000", "minptime": "10"]
+        if let i = lines.firstIndex(where: { $0.hasPrefix("a=fmtp:\(pt) ") }) {
+            var params: [(String, String)] = lines[i].dropFirst("a=fmtp:\(pt) ".count).split(separator: ";").map {
+                let kv = $0.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                return (kv[0], kv.count > 1 ? kv[1] : "")
+            }
+            for (k, v) in want {
+                if let j = params.firstIndex(where: { $0.0 == k }) { params[j].1 = v } else { params.append((k, v)) }
+            }
+            lines[i] = "a=fmtp:\(pt) " + params.map { "\($0.0)=\($0.1)" }.joined(separator: ";")
+        } else if let i = lines.firstIndex(where: { $0.hasPrefix("a=rtpmap:\(pt) ") }) {
+            lines.insert("a=fmtp:\(pt) " + want.map { "\($0.key)=\($0.value)" }.joined(separator: ";"), at: i + 1)
+        }
+        return lines.joined(separator: "\r\n")
     }
 
     private func closePC() {
@@ -401,7 +454,7 @@ final class Intercom: NSObject, ObservableObject {
             pc.statistics { report in
                 var loc = 0.0, rem = 0.0
                 var rtt: Double?, localCand = "", jbDelay = 0.0, jbCount = 0.0, lost = 0.0, recv = 0.0
-                var concealed = 0.0, samples = 0.0, flushes = 0.0, sent = 0.0
+                var concealed = 0.0, samples = 0.0, flushes = 0.0, sent = 0.0, codecIn = "", codecOut = ""
                 let all = report.statistics
                 for s in all.values {
                     let v = s.values
@@ -413,8 +466,9 @@ final class Intercom: NSObject, ObservableObject {
                         lost = num("packetsLost"); recv = num("packetsReceived")
                         concealed = num("concealedSamples"); samples = num("totalSamplesReceived")
                         flushes = num("jitterBufferFlushes")
+                        codecIn = v["codecId"] as? String ?? ""
                     }
-                    if s.type == "outbound-rtp" { sent = num("packetsSent") }
+                    if s.type == "outbound-rtp" { sent = num("packetsSent"); codecOut = v["codecId"] as? String ?? "" }
                     if s.type == "candidate-pair", (v["nominated"] as? NSNumber)?.boolValue == true,
                        (v["state"] as? String) == "succeeded" {
                         if let r = v["currentRoundTripTime"] as? NSNumber { rtt = r.doubleValue }
@@ -425,9 +479,16 @@ final class Intercom: NSObject, ObservableObject {
                 var parts: [String] = []
                 if let rtt { parts.append("gidiş-dönüş \(Int(rtt * 1000)) ms") }
                 if jbCount > 0 { parts.append("tampon \(Int(jbDelay / jbCount * 1000)) ms") }
-                if recv > 0 { parts.append(String(format: "kayıp %%%.1f", lost / (lost + recv) * 100)) }
                 if !ctype.isEmpty { parts.append(ctype == "relay" ? "aktarma sunucusu" : "doğrudan") }
+                let codecName = { (id: String) -> String in
+                    guard let c = all[id]?.values else { return "?" }
+                    let mime = (c["mimeType"] as? String ?? "?").replacingOccurrences(of: "audio/", with: "")
+                    return mime + ((c["sdpFmtpLine"] as? String).map { " [\($0)]" } ?? "")
+                }
+                let codecs = codecIn.isEmpty ? nil : "giden \(codecName(codecOut)) · gelen \(codecName(codecIn))"
                 DispatchQueue.main.async {
+                    if !self.codecLogged, let codecs { self.codecLogged = true; self.add("Codec: \(codecs)") }
+                    if let l = self.lossPct { parts.append(String(format: "kayıp %%%.0f (2 sn)", l)) }
                     self.localLevel = loc; self.remoteLevel = rem
                     self.netInfo = parts.joined(separator: " · ")
                     self.peakLoc = max(self.peakLoc, loc); self.peakRem = max(self.peakRem, rem)
@@ -436,6 +497,7 @@ final class Intercom: NSObject, ObservableObject {
                         let cur = ["recv": recv, "lost": lost, "conc": concealed, "samp": samples, "sent": sent]
                         let d = { (k: String) in (cur[k] ?? 0) - (self.prev[k] ?? 0) }
                         let concPct = d("samp") > 0 ? d("conc") / d("samp") * 100 : 0
+                        self.lossPct = d("recv") + d("lost") > 0 ? max(0, d("lost")) / (d("recv") + max(0, d("lost"))) * 100 : nil
                         TripLog.shared.write(String(format:
                             "STAT faz=%@ gönd=%.0f al=%.0f kayıp=%.0f gizlenen=%%%.0f flush=%.0f rtt=%@ tampon=%@ mic=%.2f karşı=%.2f %@",
                             "\(self.phase)", d("sent"), d("recv"), d("lost"), concPct, flushes,

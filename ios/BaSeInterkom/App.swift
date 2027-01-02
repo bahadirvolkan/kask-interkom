@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
+import AVFoundation
 
 @main
 struct BaSeInterkomApp: App {
@@ -79,7 +80,16 @@ struct ContentView: View {
             if !ic.netInfo.isEmpty { Text(ic.netInfo).font(.footnote.monospaced()).foregroundStyle(.secondary) }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Karşı tarafın sesi: +\(Int(ic.boost)) dB").font(.caption).foregroundStyle(.secondary)
-                Slider(value: $ic.boost, in: 0...18, step: 3)
+                Slider(value: $ic.boost, in: 0...24, step: 3)
+            }
+            Toggle("Gürültü temizleyici (karşı tarafın rüzgârı/motoru)", isOn: $ic.denoise).font(.callout).tint(orange)
+            Toggle("Konuşurken müziği kıs", isOn: $ic.duckMusic).font(.callout).tint(orange)
+            Button {
+                AVCaptureDevice.showSystemUserInterface(.microphoneModes)
+            } label: {
+                Text("Mikrofon modu: \(Self.micMode())  ›  Ses Yalıtımı seç").font(.callout)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(Color(white: 0.13)).foregroundStyle(.white).clipShape(RoundedRectangle(cornerRadius: 12))
             }
             big(ic.speaker ? "Hoparlör: AÇIK" : "Hoparlör: kapalı", color: ic.speaker ? Color(red: 0.13, green: 0.19, blue: 0.29) : Color(white: 0.2)) { ic.speaker.toggle() }
             big(ic.muted ? "Sesi aç" : "Sessize al", color: ic.muted ? .red : Color(white: 0.2)) { ic.muted.toggle() }
@@ -124,6 +134,14 @@ struct ContentView: View {
             Image(uiImage: img).interpolation(.none).resizable().scaledToFit()
                 .frame(width: 180, height: 180).padding(10).background(.white)
                 .clipShape(RoundedRectangle(cornerRadius: 10)).frame(maxWidth: .infinity)
+        }
+    }
+
+    static func micMode() -> String {
+        switch AVCaptureDevice.activeMicrophoneMode {
+        case .voiceIsolation: return "Ses Yalıtımı"
+        case .wideSpectrum: return "Geniş Spektrum"
+        default: return "Standart"
         }
     }
 

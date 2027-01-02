@@ -9,12 +9,22 @@
 /* Begin PBXBuildFile section */
 		161F1A1309A71C32F289FACD /* WebRTC.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F86F2BCC0EFE16B06292A03A /* WebRTC.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		17BD5A23593292E4DE961C66 /* PeerSignal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7963E6B61A2364BA2A5361DA /* PeerSignal.swift */; };
+		264674DC350814FD9B771A07 /* celt_lpc.c in Sources */ = {isa = PBXBuildFile; fileRef = C88006E64DCD0875913FE616 /* celt_lpc.c */; };
+		28057EDAAE82B92663EFF0F2 /* denoise.c in Sources */ = {isa = PBXBuildFile; fileRef = 1B368FC5902F204C74543D74 /* denoise.c */; };
 		33E9D0D8A2F80CBAB0D346E9 /* Intercom.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6B306ECA3A5136F30592DED /* Intercom.swift */; };
+		5794F9837F4E52F7A0497FFD /* rnn.c in Sources */ = {isa = PBXBuildFile; fileRef = 490EC3932E622A31DC607CDB /* rnn.c */; };
+		644734BEED5F72CCFB4AF1B0 /* nnet_default.c in Sources */ = {isa = PBXBuildFile; fileRef = 8D7BF4236ABD67843C330D72 /* nnet_default.c */; };
 		7404BA9311EB48682CB13161 /* WebRTC.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F86F2BCC0EFE16B06292A03A /* WebRTC.xcframework */; };
 		85E837B5634D06A3EF6A5626 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F0711D2E82557A4B770147B /* App.swift */; };
+		8FE6722F1E465D66960BF5A2 /* nnet.c in Sources */ = {isa = PBXBuildFile; fileRef = 5F60A5097E27C0DC9FE9D8F5 /* nnet.c */; };
+		A445C284C2376A1222D5807B /* rnnoise_tables.c in Sources */ = {isa = PBXBuildFile; fileRef = 7A2A8C436ED7929F065E5627 /* rnnoise_tables.c */; };
+		A54515A154EEAF65B7674576 /* pitch.c in Sources */ = {isa = PBXBuildFile; fileRef = 0EC078DBD9F7600E0D5E4613 /* pitch.c */; };
 		C2976E2C9E3F81C48BB5434E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D256D4F7DDA33F06502A9C15 /* Assets.xcassets */; };
+		CA9717044AEF31D545A72D9F /* kiss_fft.c in Sources */ = {isa = PBXBuildFile; fileRef = 9CFF12DEAF8E2000796DCB01 /* kiss_fft.c */; };
+		DB14312E5228093721392880 /* rnnoise_data.c in Sources */ = {isa = PBXBuildFile; fileRef = 80C400A134085D0091A695BE /* rnnoise_data.c */; };
 		E88C197D5E8ADFAD39E64915 /* TripLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 273167B1D9431CB28CC60DF0 /* TripLog.swift */; };
 		F4B7659746F3B54D1551755E /* EngineAudioDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */; };
+		FEB1AEC355BCE497B59E3C3B /* parse_lpcnet_weights.c in Sources */ = {isa = PBXBuildFile; fileRef = D02963B832960CFCAA9D0CC7 /* parse_lpcnet_weights.c */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -33,11 +43,22 @@
 
 /* Begin PBXFileReference section */
 		07ECD7B301C6CF45193135BB /* BaSeInterkom.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BaSeInterkom.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0EC078DBD9F7600E0D5E4613 /* pitch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = pitch.c; sourceTree = "<group>"; };
+		1B368FC5902F204C74543D74 /* denoise.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = denoise.c; sourceTree = "<group>"; };
 		273167B1D9431CB28CC60DF0 /* TripLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripLog.swift; sourceTree = "<group>"; };
+		40163AAD9651BEEC35D7D254 /* Bridging.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bridging.h; sourceTree = "<group>"; };
+		490EC3932E622A31DC607CDB /* rnn.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = rnn.c; sourceTree = "<group>"; };
+		5F60A5097E27C0DC9FE9D8F5 /* nnet.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = nnet.c; sourceTree = "<group>"; };
 		6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineAudioDevice.swift; sourceTree = "<group>"; };
 		6F0711D2E82557A4B770147B /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		7963E6B61A2364BA2A5361DA /* PeerSignal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerSignal.swift; sourceTree = "<group>"; };
+		7A2A8C436ED7929F065E5627 /* rnnoise_tables.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = rnnoise_tables.c; sourceTree = "<group>"; };
+		80C400A134085D0091A695BE /* rnnoise_data.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = rnnoise_data.c; sourceTree = "<group>"; };
+		8D7BF4236ABD67843C330D72 /* nnet_default.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = nnet_default.c; sourceTree = "<group>"; };
+		9CFF12DEAF8E2000796DCB01 /* kiss_fft.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = kiss_fft.c; sourceTree = "<group>"; };
+		C88006E64DCD0875913FE616 /* celt_lpc.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = celt_lpc.c; sourceTree = "<group>"; };
 		CB01B2BB26D2266D82847514 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		D02963B832960CFCAA9D0CC7 /* parse_lpcnet_weights.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = parse_lpcnet_weights.c; sourceTree = "<group>"; };
 		D256D4F7DDA33F06502A9C15 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E6B306ECA3A5136F30592DED /* Intercom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intercom.swift; sourceTree = "<group>"; };
 		F86F2BCC0EFE16B06292A03A /* WebRTC.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WebRTC.xcframework; path = "../../_tools/webrtc-137/WebRTC.xcframework"; sourceTree = "<group>"; };
@@ -63,6 +84,24 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
+		42AA74F899FC967A71A757C7 /* rnnoise */ = {
+			isa = PBXGroup;
+			children = (
+				C88006E64DCD0875913FE616 /* celt_lpc.c */,
+				1B368FC5902F204C74543D74 /* denoise.c */,
+				9CFF12DEAF8E2000796DCB01 /* kiss_fft.c */,
+				8D7BF4236ABD67843C330D72 /* nnet_default.c */,
+				5F60A5097E27C0DC9FE9D8F5 /* nnet.c */,
+				D02963B832960CFCAA9D0CC7 /* parse_lpcnet_weights.c */,
+				0EC078DBD9F7600E0D5E4613 /* pitch.c */,
+				490EC3932E622A31DC607CDB /* rnn.c */,
+				80C400A134085D0091A695BE /* rnnoise_data.c */,
+				7A2A8C436ED7929F065E5627 /* rnnoise_tables.c */,
+			);
+			name = rnnoise;
+			path = "../../_tools/rnnoise-src/src";
+			sourceTree = "<group>";
+		};
 		6227B69CD22BE3E329F9EA63 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -76,6 +115,7 @@
 			children = (
 				6F0711D2E82557A4B770147B /* App.swift */,
 				D256D4F7DDA33F06502A9C15 /* Assets.xcassets */,
+				40163AAD9651BEEC35D7D254 /* Bridging.h */,
 				6B5D149D3F55C962AFD25EA0 /* EngineAudioDevice.swift */,
 				CB01B2BB26D2266D82847514 /* Info.plist */,
 				E6B306ECA3A5136F30592DED /* Intercom.swift */,
@@ -89,6 +129,7 @@
 			isa = PBXGroup;
 			children = (
 				655C7C071D9560A9D9BE40B1 /* BaSeInterkom */,
+				42AA74F899FC967A71A757C7 /* rnnoise */,
 				19FA71741233C316D938F30D /* Frameworks */,
 				6227B69CD22BE3E329F9EA63 /* Products */,
 			);
@@ -172,6 +213,16 @@
 				33E9D0D8A2F80CBAB0D346E9 /* Intercom.swift in Sources */,
 				17BD5A23593292E4DE961C66 /* PeerSignal.swift in Sources */,
 				E88C197D5E8ADFAD39E64915 /* TripLog.swift in Sources */,
+				264674DC350814FD9B771A07 /* celt_lpc.c in Sources */,
+				28057EDAAE82B92663EFF0F2 /* denoise.c in Sources */,
+				CA9717044AEF31D545A72D9F /* kiss_fft.c in Sources */,
+				8FE6722F1E465D66960BF5A2 /* nnet.c in Sources */,
+				644734BEED5F72CCFB4AF1B0 /* nnet_default.c in Sources */,
+				FEB1AEC355BCE497B59E3C3B /* parse_lpcnet_weights.c in Sources */,
+				A54515A154EEAF65B7674576 /* pitch.c in Sources */,
+				5794F9837F4E52F7A0497FFD /* rnn.c in Sources */,
+				DB14312E5228093721392880 /* rnnoise_data.c in Sources */,
+				A445C284C2376A1222D5807B /* rnnoise_tables.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -190,6 +241,11 @@
 					"$(inherited)",
 					"\"../../_tools/webrtc-137\"",
 				);
+				GCC_WARN_INHIBIT_ALL_WARNINGS = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../_tools/rnnoise-src/include",
+					"$(SRCROOT)/../../_tools/rnnoise-src/src",
+				);
 				INFOPLIST_FILE = BaSeInterkom/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -197,6 +253,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = tr.btech.baseinterkom;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = BaSeInterkom/Bridging.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -333,6 +390,11 @@
 					"$(inherited)",
 					"\"../../_tools/webrtc-137\"",
 				);
+				GCC_WARN_INHIBIT_ALL_WARNINGS = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)/../../_tools/rnnoise-src/include",
+					"$(SRCROOT)/../../_tools/rnnoise-src/src",
+				);
 				INFOPLIST_FILE = BaSeInterkom/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -340,6 +402,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = tr.btech.baseinterkom;
 				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = BaSeInterkom/Bridging.h;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
